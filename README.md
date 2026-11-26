@@ -16,7 +16,7 @@ A reusable, **project-agnostic** kit for replacing Jira with self-hosted **GitLa
 
 ---
 
-## Executive Summary (For Leadership / CTO)
+## Executive Summary
 
 ### What Works Natively in GitLab CE
 - **Issues & Templates** (`Story`, `Bug`, `Task`, `Spike`) + **Child Tasks** (sub-tasks inside an issue)
