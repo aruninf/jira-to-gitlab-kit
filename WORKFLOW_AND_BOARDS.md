@@ -1,33 +1,48 @@
-# Jira-Style Agile Workflow on GitLab CE
+# Jira-Style Agile Workflow on GitLab CE & GitHub
 
-A universal Agile/Scrum playbook for running **Sprints, Boards, Story Points, Epics, and Ceremonies** on **GitLab Community Edition (CE)** for any project.
-
----
-
-## 1. Concept Mapping (Jira -> GitLab CE)
-
-| Jira Concept | GitLab CE Equivalent | Notes |
-| :--- | :--- | :--- |
-| **Epic** | `epic::*` label + Tracking Issue | Use a parent Tracking Issue with `- [ ] #id` task list for % completion. |
-| **Sprint** | **Milestone** (`Sprint 1`, `Sprint 2`) | 2-week timebox with start/due dates. |
-| **Release / Version** | **GitLab Release / Tag** (`v1.0.0`) | Keeps product releases separate from sprint milestones. |
-| **Story / Bug / Task / Spike** | Issue Templates + `type::*` labels | Standardized acceptance criteria and DoD checklists. |
-| **Sub-tasks** | **Tasks** (native child items) | Built-in child checklist items inside any GitLab 17.x Issue. |
-| **Story Points** | `points::1`, `2`, `3`, `5`, `8` labels | Replaces Premium-only `/weight`. |
-| **Time Tracking** | `/estimate 4h` & `/spend 2h` | Native quick actions on every issue. |
-| **Board** | **Issue Board** (`workflow::*` columns) | Dragging cards between columns swaps labels automatically. |
+A universal Agile/Scrum playbook for running **Sprints, Boards, Story Points, Epics, and Ceremonies** on **GitLab Community Edition (CE)** or **GitHub** for any project. Same labels, same 6 stages, same ceremonies — pick the platform you already pay nothing for.
 
 ---
 
-## 2. The 6-Stage Workflow Board
+## 1. Concept Mapping (Jira → GitLab CE / GitHub)
+
+| Jira Concept | GitLab CE | GitHub | Notes |
+| :--- | :--- | :--- | :--- |
+| **Epic** | `epic::*` label + Tracking Issue | same | Parent issue with `- [ ] #id` children renders a progress bar on both. |
+| **Sprint** | **Milestone** (`Sprint 1`) with start + due date | **Milestone** (due date only) or Projects **Iteration** field | GitLab has no iteration field in CE either — Milestone is the shared answer. |
+| **Release / Version** | **Release / Tag** (`v1.0.0`) | **Release / Tag** (`v1.0.0`) | Keep product releases out of sprint milestones. |
+| **Story / Bug / Task / Spike** | Issue templates + `type::*` labels | same | Templates live in `.gitlab/issue_templates/` and `.github/ISSUE_TEMPLATE/`. |
+| **Sub-tasks** | **Tasks** (child items) | **Sub-issues** | Both show parent/child progress. |
+| **Story Points** | `points::1,2,3,5,8` labels | same, or a Projects number field | `/weight` (GitLab) and native weight (GitHub) don't exist on the free path. |
+| **Time Tracking** | `/estimate 4h`, `/spend 2h` | ✗ none — comment `estimate: 4h` | The one place GitHub is genuinely behind. |
+| **Board** | **Issue Board** (labels = columns) | **Projects** board (single-select = columns) | See [Boards per Platform](#boards-per-platform). |
+| **Roadmap** | ✗ Premium | **Projects → Roadmap** view | `epic::*` labels work on both; GitHub gives you the timeline for free. |
+
+---
+
+## 2. The 6-Stage Workflow
 
 1. **`workflow::backlog`** — Candidate issues; awaiting refinement.
 2. **`workflow::ready`** — Definition of Ready met; ready for Sprint Planning.
 3. **`workflow::in-progress`** — Branch created; active development.
-4. **`workflow::in-review`** — Merge Request open; peer code review.
-5. **`workflow::qa-testing`** — Merged to staging/dev; QA verifying on target devices/environments.
-6. **`workflow::done`** — Verified and closed (auto-closed via MR `Closes #<id>`).
+4. **`workflow::in-review`** — Merge/pull request open; peer code review.
+5. **`workflow::qa-testing`** — Merged to staging/dev; QA verifying.
+6. **`workflow::done`** — Verified and closed (auto-closed via `Closes #<id>`).
 *(Plus `workflow::blocked` when waiting on an external dependency.)*
+
+### Boards per Platform
+
+Pick **one source of truth per platform** and never maintain both by hand.
+
+| | GitLab CE | GitHub |
+| :--- | :--- | :--- |
+| **Columns come from** | The `workflow::*` **label** | A **single-select field** (built-in `Status`, or a custom `Workflow` field) |
+| **Moving a card** | Drag → swaps the `workflow::*` label | Drag → sets the field value |
+| **Setup** | **Plan → Issue boards → New board**, add one column per `workflow::*` label, in order | **Projects → New project → Board layout**, set columns to the Status options, then **+ Add item** / auto-add the repo |
+| **Filtering** | Saved board scopes (Milestone, Assignee, `workstream::*`) | Saved **views** — unlimited, filtered by milestone, label, assignee |
+| **Which to trust** | Label (that's what the board writes) | **Status field.** The importer's `workflow::*` labels are just a snapshot of where Jira left off — useful as filters, not as the board |
+
+> If your team would rather stay 100% label-driven on GitHub, skip Projects and use saved issue filters (`is:open label:"workflow::in-progress"`) — you lose drag-and-drop but keep one source of truth.
 
 ---
 
@@ -41,25 +56,33 @@ A universal Agile/Scrum playbook for running **Sprints, Boards, Story Points, Ep
 | `points::5` | 3–4 days | Multi-layer feature (UI + state/API + tests). |
 | `points::8` | Full sprint | Large cross-cutting feature; split further if > 8. |
 
+*GitHub alternative:* a Projects **number** field `Story Points` gives free sprint totals in Insights charts; keep the label too if you want the value visible on the issue itself.
+
 ---
 
 ## 4. 2-Week Sprint Cadence
 
-1. **Backlog Refinement (Mid-sprint):** Clarify acceptance criteria, apply `points::*`, move to `workflow::ready`.
-2. **Sprint Planning (Monday, Week 1):** Assign `workflow::ready` issues to active Milestone and owners (`/assign @user`).
-3. **Daily Standup (15 min):** Review `workflow::in-progress` and `workflow::blocked` on the Issue Board.
-4. **Sprint Demo & Retro (Friday, Week 2):** Demo `workflow::done` items; log retro action items as `type::task`.
+1. **Backlog Refinement (mid-sprint):** clarify acceptance criteria, apply `points::*`, move to `workflow::ready`.
+2. **Sprint Planning (Monday, Week 1):** assign `workflow::ready` issues to the active Milestone and owners.
+3. **Daily Standup (15 min):** review `in-progress` + `blocked` on the board.
+4. **Sprint Demo & Retro (Friday, Week 2):** demo `done` items; log retro actions as `type::task`.
+
+| Step | GitLab CE | GitHub |
+| :--- | :--- | :--- |
+| Assign owner | `/assign @user` or sidebar **Assignee** | sidebar **Assignees** (no quick action) |
+| Sprint progress | **Plan → Milestones → Sprint 1** (`%` complete) | **Issues → Milestones → Sprint 1** (`%` complete) |
+| Points in a sprint | `glab issue list --milestone "Sprint 1" --all` then sum labels | Projects Insights chart on the `Story Points` field, or the label list |
 
 ---
 
 ## 5. Definition of Ready (DoR) & Definition of Done (DoD)
 
-**DoR (Before entering a Sprint):**
+**DoR (before entering a Sprint):**
 - Clear user story or problem statement + testable Acceptance Criteria.
 - Design/API contract linked (if applicable).
 - Estimated with `points::*` and dependencies identified.
 
-**DoD (Before closing an Issue):**
+**DoD (before closing an issue):**
 - Automated tests and static analysis pass.
-- Merge Request reviewed, approved, and merged.
+- Merge/pull request reviewed, approved, and merged.
 - Verified by QA in staging/target environment.

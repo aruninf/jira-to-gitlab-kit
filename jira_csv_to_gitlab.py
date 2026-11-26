@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """
-jira_csv_to_gitlab.py — Universal Jira CSV -> GitLab CE issue importer via `glab api`.
+jira_csv_to_gitlab.py — Universal Jira CSV -> GitLab CE / GitHub issue importer.
+
+Uses `glab api` for GitLab and `gh api` for GitHub, so it reuses your existing CLI auth.
 
 Usage:
   DRY_RUN=1 python3 jira_csv_to_gitlab.py --csv jira.csv --project group/repo
   DRY_RUN=0 python3 jira_csv_to_gitlab.py --csv jira.csv --project group/repo \
     --default-assignee lead_user --user-map '{"Jane Doe":"janedoe"}'
+  DRY_RUN=0 python3 jira_csv_to_gitlab.py --platform github --csv jira.csv --project owner/repo
 """
 import argparse
 import csv
@@ -62,6 +65,22 @@ def glab_api(endpoint, method="GET", fields=None):
     return json.loads(res.stdout) if res.stdout.strip() else {}
 
 
+def gh_api(endpoint, method="GET", payload=None, paginate=False):
+    """JSON-in / JSON-out wrapper so arrays and nested fields behave predictably."""
+    cmd = ["gh", "api", "--paginate"] if paginate else ["gh", "api"]
+    cmd += ["-X", method, endpoint]
+    if payload is not None:
+        cmd += ["--input", "-"]
+    res = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        check=True,
+        input=json.dumps(payload) if payload is not None else None,
+    )
+    return json.loads(res.stdout) if res.stdout.strip() else {}
+
+
 def nearest_points_label(raw):
     try:
         val = float(raw)
@@ -73,38 +92,73 @@ def nearest_points_label(raw):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Import Jira CSV export into GitLab CE")
+    parser = argparse.ArgumentParser(description="Import a Jira CSV export into GitLab CE or GitHub")
     parser.add_argument("--csv", required=True, help="Path to Jira CSV export")
-    parser.add_argument("--project", required=True, help="GitLab project path (e.g. group/repo)")
-    parser.add_argument("--user-map", default="{}", help="JSON map of Jira name/email -> GitLab username")
-    parser.add_argument("--default-assignee", default=None, help="Fallback GitLab username")
+    parser.add_argument("--project", required=True, help="group/repo (GitLab) or owner/repo (GitHub)")
+    parser.add_argument("--platform", choices=["gitlab", "github"], default="gitlab")
+    parser.add_argument("--user-map", default="{}", help="JSON map of Jira name/email -> platform username")
+    parser.add_argument("--default-assignee", default=None, help="Fallback username")
     parser.add_argument("--include-done", action="store_true", help="Include Done/Closed Jira issues")
     args = parser.parse_args()
 
     dry_run = os.environ.get("DRY_RUN", "1") != "0"
+    github = args.platform == "github"
     encoded_proj = urllib.parse.quote(args.project, safe="")
     user_map = json.loads(args.user_map)
 
-    user_id_cache = {}
-    for jira_u, gl_u in user_map.items():
-        data = glab_api(f"users?username={urllib.parse.quote(gl_u)}")
-        if data:
-            user_id_cache[jira_u.lower()] = data[0]["id"]
+    # Assignees are numeric IDs on GitLab and logins on GitHub.
+    user_cache = {}
+    for jira_u, handle in user_map.items():
+        try:
+            if github:
+                user_cache[jira_u.lower()] = gh_api(f"users/{urllib.parse.quote(handle)}")["login"]
+            else:
+                data = glab_api(f"users?username={urllib.parse.quote(handle)}")
+                if data:
+                    user_cache[jira_u.lower()] = data[0]["id"]
+        except subprocess.CalledProcessError:
+            print(f"[WARN] User not found on {args.platform}: {handle}")
 
-    default_assignee_id = None
+    default_assignee = None
     if args.default_assignee:
-        data = glab_api(f"users?username={urllib.parse.quote(args.default_assignee)}")
-        if data:
-            default_assignee_id = data[0]["id"]
+        try:
+            if github:
+                default_assignee = gh_api(
+                    f"users/{urllib.parse.quote(args.default_assignee)}"
+                )["login"]
+            else:
+                data = glab_api(f"users?username={urllib.parse.quote(args.default_assignee)}")
+                if data:
+                    default_assignee = data[0]["id"]
+        except subprocess.CalledProcessError:
+            print(f"[WARN] Default assignee not found on {args.platform}: {args.default_assignee}")
 
-    milestones = {
-        m["title"]: m["id"]
-        for m in glab_api(f"projects/{encoded_proj}/milestones?per_page=100")
-    }
-    existing_titles = {
-        i["title"]
-        for i in glab_api(f"projects/{encoded_proj}/issues?per_page=100&state=all")
-    }
+    if github:
+        # GitHub milestones use `number`, GitLab uses `id`.
+        milestones = {
+            m["title"]: m["number"]
+            for m in gh_api(
+                f"repos/{args.project}/milestones?state=all&per_page=100", paginate=True
+            )
+        }
+        existing_titles = {
+            i["title"]
+            for i in gh_api(f"repos/{args.project}/issues?state=all&per_page=100", paginate=True)
+        }
+        known_labels = {
+            lbl["name"]
+            for lbl in gh_api(f"repos/{args.project}/labels?per_page=100", paginate=True)
+        }
+    else:
+        milestones = {
+            m["title"]: m["id"]
+            for m in glab_api(f"projects/{encoded_proj}/milestones?per_page=100")
+        }
+        existing_titles = {
+            i["title"]
+            for i in glab_api(f"projects/{encoded_proj}/issues?per_page=100&state=all")
+        }
+        known_labels = set()
 
     with open(args.csv, newline="", encoding="utf-8-sig") as f:
         reader = csv.reader(f)
@@ -162,16 +216,19 @@ def main():
         sprint_name = sprints[-1] if sprints else ""
         milestone_id = milestones.get(sprint_name)
         if sprint_name and not milestone_id and not dry_run:
-            m = glab_api(
-                f"projects/{encoded_proj}/milestones",
-                method="POST",
-                fields={"title": sprint_name},
-            )
-            milestone_id = m["id"]
+            if github:
+                m = gh_api(f"repos/{args.project}/milestones", method="POST", payload={"title": sprint_name})
+                milestone_id = m["number"]
+            else:
+                m = glab_api(
+                    f"projects/{encoded_proj}/milestones",
+                    method="POST",
+                    fields={"title": sprint_name},
+                )
+                milestone_id = m["id"]
             milestones[sprint_name] = milestone_id
 
-        assignee_raw = get_first(row, {"assignee"}).lower()
-        assignee_id = user_id_cache.get(assignee_raw, default_assignee_id)
+        assignee_id = user_cache.get(get_first(row, {"assignee"}).lower(), default_assignee)
         final_title = f"[{key}] {title}" if key else title
 
         if final_title in existing_titles:
@@ -182,8 +239,33 @@ def main():
         if dry_run:
             print(
                 f"[DRY-RUN] {final_title} | labels={labels} | "
-                f"sprint={sprint_name or '-'} | assignee_id={assignee_id}"
+                f"sprint={sprint_name or '-'} | assignee={assignee_id}"
             )
+        elif github:
+            # GitHub silently drops unknown labels, so create them first.
+            for lbl in labels:
+                if lbl in known_labels:
+                    continue
+                try:
+                    gh_api(
+                        f"repos/{args.project}/labels",
+                        method="POST",
+                        payload={"name": lbl, "color": "ededed"},
+                    )
+                    known_labels.add(lbl)
+                except subprocess.CalledProcessError as e:
+                    if "already_exists" not in (e.stderr or ""):
+                        raise
+                    known_labels.add(lbl)
+
+            payload = {"title": final_title, "body": full_desc, "labels": labels}
+            if milestone_id:
+                payload["milestone"] = milestone_id
+            if assignee_id:
+                payload["assignees"] = [assignee_id]
+            gh_api(f"repos/{args.project}/issues", method="POST", payload=payload)
+            existing_titles.add(final_title)
+            created += 1
         else:
             fields = {
                 "title": final_title,
